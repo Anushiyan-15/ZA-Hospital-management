@@ -10,12 +10,12 @@ if (!isset($_SESSION['user_id']) && !isset($_SESSION['doctor_id'])) {
 }
 
 // KILL BROWSER CACHE SO BACK BUTTON FAILS AFTER LOGOUT
-header("Cache-Control: no-cache, no-store, must-revalidate"); 
-header("Pragma: no-cache"); 
+header("Cache-Control: no-cache, no-store, must-revalidate");
+header("Pragma: no-cache");
 header("Expires: 0");
 
 
-include 'db.php'; 
+include 'db.php';
 include 'toaster.php';
 
 if (!function_exists('check_auth')) {
@@ -45,10 +45,10 @@ $doctor_query = $conn->query("SELECT id, name, email FROM users WHERE id = '$use
 
 if ($doctor_query && $doctor_query->num_rows > 0) {
     $doctor_profile = $doctor_query->fetch_assoc();
-    
+
     $_SESSION['doctor_id'] = intval($user_id);
     $_SESSION['doctor_name'] = $doctor_profile['name'];
-    
+
     $doctor_profile['doctor_name'] = $doctor_profile['name'];
     $doctor_profile['specialisation'] = "General Medical Officer";
 } else {
@@ -63,16 +63,11 @@ $verification_message = "";
 $patient_history_records = [];
 
 // Maintain active selection across postbacks if session cache data exists
-if (isset($_SESSION['last_verified_token']) && !isset($_POST['verify_clearance_pass'])) {
-    $_POST['clearance_token'] = $_SESSION['last_verified_token'];
-    $_POST['verify_clearance_pass'] = true;
-}
-
 // 3. ACTION: Process QR Token or OTP Verification Form Submission
 if (isset($_POST['verify_clearance_pass'])) {
     $search_token = mysqli_real_escape_string($conn, trim($_POST['clearance_token']));
     $_SESSION['last_verified_token'] = $search_token;
-    
+
     $verify_query = $conn->query("SELECT a.*, p.fullname AS patient_name, p.id AS patient_db_ref 
                                   FROM appointments a 
                                   INNER JOIN patients p ON a.patient_id = p.id 
@@ -80,35 +75,74 @@ if (isset($_POST['verify_clearance_pass'])) {
                                   ORDER BY a.id DESC LIMIT 1");
 
     if ($verify_query && $verify_query->num_rows > 0) {
-        $verified_appointment = $verify_query->fetch_assoc();
-        
-        $appt_id_update = $verified_appointment['id'];
-        $conn->query("UPDATE appointments SET status = 'completed' WHERE id = '$appt_id_update'");
-        $verified_appointment['status'] = 'completed';
-        
-        $verified_patient = [
-            'id' => $verified_appointment['patient_db_ref'],
-            'name' => $verified_appointment['patient_name']
-        ];
-        
-        if (!isset($_POST['submit_medical_report'])) {
-            $verification_message = "<div class='bg-emerald-50 text-emerald-800 border border border-emerald-200 p-3 rounded-xl text-xs font-bold flex items-center gap-2'><i class='fa-solid fa-circle-check text-emerald-600'></i> Pass Verified! Secure Patient File Decrypted successfully.</div>";
-        }
+        $temp_appointment = $verify_query->fetch_assoc();
+        $appt_id_update = $temp_appointment['id'];
+        $current_status = strtolower($temp_appointment['status']); // Safely standardized to lowercase
 
-        // Fetch Complete Medical History Records using matching criteria keys
-        $p_id_history = intval($verified_patient['id']);
-        $history_query = $conn->query("SELECT mr.*, u.name AS doc_written_name 
-                                       FROM medical_reports mr
-                                       LEFT JOIN users u ON mr.doctor_id = u.id
-                                       WHERE mr.patient_id = '$p_id_history' 
-                                       ORDER BY mr.id DESC");
-        if ($history_query) {
-            while ($row = $history_query->fetch_assoc()) {
-                $patient_history_records[] = $row;
+        // 1. Check if the booking is explicitly 'accepted'
+        if ($current_status === 'accepted') {
+            // Update status to completed now that the OTP is successfully checked
+            $conn->query("UPDATE appointments SET status = 'completed' WHERE id = '$appt_id_update'");
+            $temp_appointment['status'] = 'completed';
+
+            $verified_appointment = $temp_appointment;
+            $verified_patient = [
+                'id' => $verified_appointment['patient_db_ref'],
+                'name' => $verified_appointment['patient_name']
+            ];
+
+            if (!isset($_POST['submit_medical_report'])) {
+                $_SESSION['success_message'] = "Pass Verified successfully! Patient medical dossier decrypted.";
+            }
+
+            // Fetch Complete Medical History Records for the active workspace
+            $p_id_history = intval($verified_patient['id']);
+            $history_query = $conn->query("SELECT mr.*, u.name AS doc_written_name 
+                                           FROM medical_reports mr
+                                           LEFT JOIN users u ON mr.doctor_id = u.id
+                                           WHERE mr.patient_id = '$p_id_history' 
+                                           ORDER BY mr.id DESC");
+            if ($history_query) {
+                while ($row = $history_query->fetch_assoc()) {
+                    $patient_history_records[] = $row;
+                }
+            }
+
+        // 2. If it is already completed
+        } elseif ($current_status === 'completed') {
+            $verified_appointment = null;
+            $verified_patient = null;
+            unset($_SESSION['last_verified_token']);
+
+            if (!isset($_POST['submit_medical_report'])) {
+                $_SESSION['success_error'] = "Access Denied: This OTP/Pass has already been completed.";
+            }
+
+        // 3. If it is cancelled or rejected
+        } elseif ($current_status === 'Cancelled' || $current_status === 'rejected') {
+            $verified_appointment = null;
+            $verified_patient = null;
+            unset($_SESSION['last_verified_token']);
+
+            if (!isset($_POST['submit_medical_report'])) {
+                $_SESSION['success_error'] = "Access Denied: This booking slot has been Cancelled or Rejected.";
+            }
+
+        // 4. Any other status (like 'pending' where it hasn't been accepted yet by the system)
+        } else {
+            $verified_appointment = null;
+            $verified_patient = null;
+            unset($_SESSION['last_verified_token']);
+
+            if (!isset($_POST['submit_medical_report'])) {
+                $_SESSION['success_error'] = "Access Denied: Booking is current set to '" . ucfirst($current_status) . "'. It must be 'Accepted' before verification.";
             }
         }
+
     } else {
-        $verification_message = "<div class='bg-rose-50 text-rose-800 border border-rose-200 p-3 rounded-xl text-xs font-bold flex items-center gap-2'><i class='fa-solid fa-circle-exclamation text-rose-600'></i> Invalid Clearance Pass. No matches or token expired.</div>";
+        $verified_appointment = null;
+        $verified_patient = null;
+        $_SESSION['success_error'] = "Invalid Clearance Pass. No matches or token expired.";
         unset($_SESSION['last_verified_token']);
     }
 }
@@ -124,10 +158,10 @@ if (isset($_POST['submit_medical_report'])) {
     if (!empty($diagnosis) && !empty($prescription)) {
         $insert_sql = "INSERT INTO medical_reports (appointment_id, patient_id, doctor_id, diagnosis, prescription) 
                        VALUES ('$form_appointment_id', '$form_patient_id', '$form_doctor_id', '$diagnosis', '$prescription')";
-        
+
         if ($conn->query($insert_sql)) {
             $verification_message = "<div class='bg-emerald-600 text-white p-4 rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg'><i class='fa-solid fa-cloud-arrow-up text-base'></i> Success! Clinical Medical Report has been saved to the database.</div>";
-            
+
             $patient_history_records = [];
             $history_query = $conn->query("SELECT mr.*, u.name AS doc_written_name 
                                            FROM medical_reports mr
@@ -152,7 +186,7 @@ if ($directory_query) {
     while ($patient = $directory_query->fetch_assoc()) {
         $p_id = intval($patient['id']);
         $reports_dump = [];
-        
+
         $history_sub_query = $conn->query("SELECT mr.*, u.name AS doc_written_name 
                                            FROM medical_reports mr
                                            LEFT JOIN users u ON mr.doctor_id = u.id
@@ -167,9 +201,17 @@ if ($directory_query) {
         $patient_directory[] = $patient;
     }
 }
+
+// Clear active verification token if "Back" is requested
+if (isset($_GET['clear_session'])) {
+    unset($_SESSION['last_verified_token']);
+    header("Location: doctor_dashboard.php");
+    exit();
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -178,7 +220,9 @@ if ($directory_query) {
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://unpkg.com/html5-qrcode"></script>
 </head>
+
 <body class="bg-slate-50 text-slate-800 font-sans antialiased flex min-h-screen">
+
 
     <aside class="w-64 bg-slate-900 text-slate-300 flex flex-col shrink-0 border-r border-slate-800">
         <div class="p-5 bg-gradient-to-r from-slate-950 to-slate-900 border-b border-slate-800 flex items-center space-x-3">
@@ -224,17 +268,17 @@ if ($directory_query) {
         </header>
 
         <div class="p-8 max-w-5xl w-full mx-auto space-y-6">
-            <?php if(!empty($verification_message)) echo $verification_message; ?>
+            <?php if (!empty($verification_message)) echo $verification_message; ?>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-                
+
                 <div class="md:col-span-1 space-y-6">
                     <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 h-fit">
                         <div class="flex items-center space-x-2 border-b border-slate-100 pb-3">
                             <i class="fa-solid fa-scanner-touchscreen text-indigo-600 text-lg"></i>
                             <h2 class="text-sm font-bold text-slate-900">Pass Scanner Node</h2>
                         </div>
-                        
+
                         <div class="bg-slate-950 rounded-xl overflow-hidden relative border border-slate-800 shadow-inner">
                             <div id="camera-preview-canvas" class="w-full bg-black aspect-square"></div>
                             <button type="button" id="camera-activation-trigger" onclick="bootLiveCameraScanner()" class="absolute inset-0 bg-slate-950/90 text-white font-bold text-xs flex flex-col items-center justify-center p-4 gap-2 text-center transition hover:bg-slate-900">
@@ -246,9 +290,9 @@ if ($directory_query) {
                         <form id="verification-master-form" action="doctor_dashboard.php" method="POST" class="space-y-3.5">
                             <div>
                                 <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">QR Hash Token / OTP Code</label>
-                                <input type="text" name="clearance_token" id="clearance_token_form_field" placeholder="e.g. OTP-482910" required 
-                                       value="<?php echo isset($_SESSION['last_verified_token']) ? htmlspecialchars($_SESSION['last_verified_token']) : ''; ?>"
-                                       class="w-full bg-slate-50 border border-slate-200 text-slate-800 font-mono rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 transition font-bold tracking-wide placeholder:font-sans placeholder:font-normal">
+                                <input type="text" name="clearance_token" id="clearance_token_form_field" placeholder="e.g. OTP-482910" required
+                                    value="<?php echo isset($_SESSION['last_verified_token']) ? htmlspecialchars($_SESSION['last_verified_token']) : ''; ?>"
+                                    class="w-full bg-slate-50 border border-slate-200 text-slate-800 font-mono rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 transition font-bold tracking-wide placeholder:font-sans placeholder:font-normal">
                             </div>
                             <button type="submit" name="verify_clearance_pass" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs p-3 rounded-xl transition shadow-sm tracking-wide flex items-center justify-center gap-1.5">
                                 <i class="fa-solid fa-shield-check text-[11px]"></i> Fetch Patient Dossier
@@ -263,23 +307,23 @@ if ($directory_query) {
                         </div>
                         <div>
                             <div class="relative">
-                                <input type="text" id="directorySearchInput" onkeyup="filterPatientDirectory()" placeholder="Search names..." 
-                                       class="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl pl-9 pr-3 py-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 transition">
+                                <input type="text" id="directorySearchInput" onkeyup="filterPatientDirectory()" placeholder="Search names..."
+                                    class="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl pl-9 pr-3 py-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 transition">
                                 <i class="fa-solid fa-magnifying-glass absolute left-3 top-3 text-slate-400 text-xs"></i>
                             </div>
                         </div>
                         <div class="space-y-2 max-h-60 overflow-y-auto pr-1" id="directoryListContainer">
-                            <?php if(!empty($patient_directory)): ?>
-                                <?php foreach($patient_directory as $entry): ?>
+                            <?php if (!empty($patient_directory)): ?>
+                                <?php foreach ($patient_directory as $entry): ?>
                                     <div class="patient-directory-item p-2.5 bg-slate-50 hover:bg-slate-100 border border-slate-200/60 rounded-xl transition flex items-center justify-between gap-2"
-                                         data-fullname="<?php echo htmlspecialchars(strtolower($entry['fullname'])); ?>">
+                                        data-fullname="<?php echo htmlspecialchars(strtolower($entry['fullname'])); ?>">
                                         <div class="truncate">
                                             <p class="text-xs font-bold text-slate-800 truncate"><?php echo htmlspecialchars($entry['fullname']); ?></p>
                                             <p class="text-[10px] font-mono text-slate-400">ID: #PAT-<?php echo $entry['id']; ?></p>
                                         </div>
-                                        <button type="button" 
-                                                onclick='openHistoryModal("<?php echo htmlspecialchars($entry['fullname'], ENT_QUOTES); ?>", <?php echo json_encode($entry['history_records']); ?>)' 
-                                                class="shrink-0 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 px-2.5 py-1.5 rounded-lg border border-indigo-100 transition text-[10px] font-bold flex items-center gap-1">
+                                        <button type="button"
+                                            onclick='openHistoryModal("<?php echo htmlspecialchars($entry['fullname'], ENT_QUOTES); ?>", <?php echo json_encode($entry['history_records']); ?>)'
+                                            class="shrink-0 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 px-2.5 py-1.5 rounded-lg border border-indigo-100 transition text-[10px] font-bold flex items-center gap-1">
                                             <i class="fa-solid fa-clock-history"></i> History
                                         </button>
                                     </div>
@@ -296,8 +340,14 @@ if ($directory_query) {
                         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden transform transition duration-300">
                             <div class="bg-slate-900 p-4 text-white flex items-center justify-between border-b border-slate-800">
                                 <div class="flex items-center space-x-3">
-                                    <div class="bg-indigo-500/20 text-indigo-400 p-2 rounded-xl border border-indigo-500/30 text-xs"><i class="fa-solid fa-id-card"></i></div>
-                                    <h3 class="font-bold text-xs tracking-wide uppercase text-slate-100">Decrypted Active Profile Record</h3>
+                                    <a href="doctor_dashboard.php?clear_session=1" class="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 p-2 rounded-xl transition text-xs font-bold flex items-center gap-1.5 mr-2">
+                                        <a href="doctor_dashboard.php?clear_session=1"
+                                            onclick="closeHistoryModal();"
+                                            class="bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 p-2 rounded-xl transition text-xs font-bold flex items-center gap-1.5 mr-2">
+                                            <i class="fa-solid fa-arrow-left"></i> Back
+                                        </a>
+                                        <div class="bg-indigo-500/20 text-indigo-400 p-2 rounded-xl border border-indigo-500/30 text-xs"><i class="fa-solid fa-id-card"></i></div>
+                                        <h3 class="font-bold text-xs tracking-wide uppercase text-slate-100">Decrypted Active Profile Record</h3>
                                 </div>
                                 <span class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold tracking-widest uppercase px-2 py-0.5 rounded-md"><i class="fa-solid fa-lock-open mr-1"></i> decrypted</span>
                             </div>
@@ -357,21 +407,21 @@ if ($directory_query) {
                                 <i class="fa-solid fa-file-medical text-emerald-600 text-lg"></i>
                                 <h2 class="text-sm font-bold text-slate-900">Compile New Clinical Report Record Entry</h2>
                             </div>
-                            
+
                             <form action="doctor_dashboard.php" method="POST" class="space-y-4">
                                 <input type="hidden" name="db_appointment_id" value="<?php echo htmlspecialchars($verified_appointment['id']); ?>">
                                 <input type="hidden" name="db_patient_id" value="<?php echo htmlspecialchars($verified_patient['id']); ?>">
-                                
+
                                 <div>
                                     <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Clinical Diagnoses / Observations</label>
                                     <input type="text" name="diagnosis" required placeholder="e.g. Acute Upper Respiratory Tract Infection (J06.9)"
-                                           class="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl p-3 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 transition">
+                                        class="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl p-3 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 transition">
                                 </div>
 
                                 <div>
                                     <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Prescription Mapping Details & Therapeutic Instructions</label>
                                     <textarea name="prescription" rows="4" required placeholder="Treatments guidelines..."
-                                              class="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl p-3 text-xs font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 transition"></textarea>
+                                        class="w-full bg-slate-50 border border-slate-200 text-slate-800 rounded-xl p-3 text-xs font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 transition"></textarea>
                                 </div>
 
                                 <div class="flex justify-end pt-2">
@@ -412,7 +462,7 @@ if ($directory_query) {
                 </button>
             </div>
             <div id="modalHistoryContentArea" class="p-6 overflow-y-auto space-y-4 bg-slate-50 flex-1">
-                </div>
+            </div>
             <div class="bg-white border-t border-slate-100 p-4 flex justify-end">
                 <button type="button" onclick="closeHistoryModal()" class="bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs px-5 py-2.5 rounded-xl transition shadow-sm">
                     Close Sheet
@@ -420,41 +470,103 @@ if ($directory_query) {
             </div>
         </div>
     </div>
+    <!-- FLOATING NOTIFICATION LAYER -->
+    <div class="fixed top-5 right-5 z-50 flex flex-col gap-3 max-w-sm w-full pointer-events-none">
+
+        <!-- Success Message Toast -->
+        <?php if (isset($_SESSION['success_message'])): ?>
+            <div id="toast-success" class="pointer-events-auto bg-white border-l-4 border-emerald-500 text-slate-800 p-4 rounded-xl shadow-2xl flex items-start gap-3 animate-slide-in border border-slate-100">
+                <div class="bg-emerald-50 text-emerald-600 p-1.5 rounded-lg">
+                    <i class="fa-solid fa-circle-check text-sm"></i>
+                </div>
+                <div class="flex-1">
+                    <p class="text-xs font-bold text-slate-900">System Notification</p>
+                    <p class="text-[11px] text-slate-500 font-medium mt-0.5"><?php echo $_SESSION['success_message']; ?></p>
+                </div>
+                <button onclick="this.parentElement.remove()" class="text-slate-400 hover:text-slate-600 transition">
+                    <i class="fa-solid fa-xmark text-xs"></i>
+                </button>
+            </div>
+            <?php unset($_SESSION['success_message']); ?>
+        <?php endif; ?>
+
+        <!-- Error/Warning Message Toast -->
+        <?php if (isset($_SESSION['success_error'])): ?>
+            <div id="toast-error" class="pointer-events-auto bg-white border-l-4 border-rose-500 text-slate-800 p-4 rounded-xl shadow-2xl flex items-start gap-3 animate-slide-in border border-slate-100">
+                <div class="bg-rose-50 text-rose-600 p-1.5 rounded-lg">
+                    <i class="fa-solid fa-circle-xmark text-sm"></i>
+                </div>
+                <div class="flex-1">
+                    <p class="text-xs font-bold text-slate-900">System Warning</p>
+                    <p class="text-[11px] text-slate-500 font-medium mt-0.5"><?php echo $_SESSION['success_error']; ?></p>
+                </div>
+                <button onclick="this.parentElement.remove()" class="text-slate-400 hover:text-slate-600 transition">
+                    <i class="fa-solid fa-xmark text-xs"></i>
+                </button>
+            </div>
+            <?php unset($_SESSION['success_error']); ?>
+        <?php endif; ?>
+
+    </div>
+
+    <!-- Auto-Dismiss script (Optional: closes the toast automatically after 5 seconds) -->
+    <script>
+        setTimeout(() => {
+            const successToast = document.getElementById('toast-success');
+            const errorToast = document.getElementById('toast-error');
+            if (successToast) successToast.style.display = 'none';
+            if (errorToast) errorToast.style.display = 'none';
+        }, 5000); // 5000ms = 5 seconds
+    </script>
 
     <script>
-    let scannerThreadInstance = null;
-    function bootLiveCameraScanner() {
-        document.getElementById('camera-activation-trigger').style.display = 'none';
-        scannerThreadInstance = new Html5Qrcode("camera-preview-canvas");
-        
-        scannerThreadInstance.start(
-            { facingMode: "environment" }, 
-            { fps: 12, qrbox: { width: 220, height: 220 } },
-            (tokenResultText) => {
-                document.getElementById('clearance_token_form_field').value = tokenResultText;
-                scannerThreadInstance.stop().then(() => {
-                    document.getElementById('verification-master-form').submit();
-                });
-            },
-            (errorLogs) => { }
-        ).catch(exception => {
-            alert("Exception encountered opening native system capture devices.");
-            document.getElementById('camera-activation-trigger').style.display = 'flex';
-        });
-    }
+        let scannerThreadInstance = null;
 
-    // Modal Handling Engine
-    function openHistoryModal(patientName, records) {
-        document.getElementById('modalPatientTitleName').textContent = patientName;
-        const container = document.getElementById('modalHistoryContentArea');
-        container.innerHTML = ''; // Reset container frame
+        function bootLiveCameraScanner() {
+            document.getElementById('camera-activation-trigger').style.display = 'none';
+            scannerThreadInstance = new Html5Qrcode("camera-preview-canvas");
 
-        if (records && records.length > 0) {
-            records.forEach(report => {
-                const docName = report.doc_written_name ? report.doc_written_name : 'Hospital Staff';
-                const card = document.createElement('div');
-                card.className = "p-4 bg-white border border-slate-200 rounded-xl text-xs space-y-2 shadow-sm animate-fade-in";
-                card.innerHTML = `
+            scannerThreadInstance.start({
+                    facingMode: "environment"
+                }, {
+                    fps: 12,
+                    qrbox: {
+                        width: 220,
+                        height: 220
+                    }
+                },
+                (tokenResultText) => {
+                    document.getElementById('clearance_token_form_field').value = tokenResultText;
+                    scannerThreadInstance.stop().then(() => {
+                        document.getElementById('verification-master-form').submit();
+                    });
+                },
+                (errorLogs) => {}
+            ).catch(exception => {
+                alert("Exception encountered opening native system capture devices.");
+                document.getElementById('camera-activation-trigger').style.display = 'flex';
+            });
+
+
+        }
+
+
+        function closeHistoryModal() {
+            document.getElementById('historyRecordsViewModal').classList.add('hidden');
+        }
+
+        // Modal Handling Engine
+        function openHistoryModal(patientName, records) {
+            document.getElementById('modalPatientTitleName').textContent = patientName;
+            const container = document.getElementById('modalHistoryContentArea');
+            container.innerHTML = ''; // Reset container frame
+
+            if (records && records.length > 0) {
+                records.forEach(report => {
+                    const docName = report.doc_written_name ? report.doc_written_name : 'Hospital Staff';
+                    const card = document.createElement('div');
+                    card.className = "p-4 bg-white border border-slate-200 rounded-xl text-xs space-y-2 shadow-sm animate-fade-in";
+                    card.innerHTML = `
                     <div class="flex justify-between items-center text-[11px] font-bold text-slate-500">
                         <span><i class="fa-regular fa-calendar-days mr-1"></i> ${report.created_at}</span>
                         <span class="text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-md">Attending Specialist: ${docName}</span>
@@ -468,35 +580,36 @@ if ($directory_query) {
                         <p class="font-mono text-slate-600 whitespace-pre-line leading-relaxed">${report.prescription}</p>
                     </div>
                 `;
-                container.appendChild(card);
-            });
-        } else {
-            container.innerHTML = `
+                    container.appendChild(card);
+                });
+            } else {
+                container.innerHTML = `
                 <div class="text-center py-12 text-slate-400 font-medium italic">
                     No historic medical profile records found inside the registry database for this specific patient profile.
                 </div>`;
+            }
+
+            document.getElementById('historyRecordsViewModal').classList.remove('hidden');
         }
 
-        document.getElementById('historyRecordsViewModal').classList.remove('hidden');
-    }
+        function closeHistoryModal() {
+            document.getElementById('historyRecordsViewModal').classList.add('hidden');
+        }
 
-    function closeHistoryModal() {
-        document.getElementById('historyRecordsViewModal').classList.add('hidden');
-    }
+        function filterPatientDirectory() {
+            let textMatchQuery = document.getElementById('directorySearchInput').value.toLowerCase();
+            let rosterItems = document.getElementsByClassName('patient-directory-item');
 
-    function filterPatientDirectory() {
-        let textMatchQuery = document.getElementById('directorySearchInput').value.toLowerCase();
-        let rosterItems = document.getElementsByClassName('patient-directory-item');
-        
-        for (let i = 0; i < rosterItems.length; i++) {
-            let itemSearchSpace = rosterItems[i].getAttribute('data-fullname');
-            if (itemSearchSpace.includes(textMatchQuery)) {
-                rosterItems[i].style.display = "flex";
-            } else {
-                rosterItems[i].style.display = "none";
+            for (let i = 0; i < rosterItems.length; i++) {
+                let itemSearchSpace = rosterItems[i].getAttribute('data-fullname');
+                if (itemSearchSpace.includes(textMatchQuery)) {
+                    rosterItems[i].style.display = "flex";
+                } else {
+                    rosterItems[i].style.display = "none";
+                }
             }
         }
-    }
     </script>
 </body>
+
 </html>

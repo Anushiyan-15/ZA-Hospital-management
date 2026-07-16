@@ -282,47 +282,50 @@ if ($unread_res) {
             </div>
 
             <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-                <h2 class="text-lg font-bold text-slate-900 flex items-center"><i class="fa-solid fa-qrcode text-emerald-600 mr-2"></i> Active Clearance Pass</h2>
+    <h2 class="text-lg font-bold text-slate-900 flex items-center"><i class="fa-solid fa-qrcode text-emerald-600 mr-2"></i> Active Clearance Pass</h2>
 
-                <?php
-                $escaped_name = mysqli_real_escape_string($conn, $patient_db_id);
-                $latest_pass = $conn->query("SELECT * FROM appointments 
-                                         WHERE patient_id='$escaped_name' AND status != 'Cancelled' 
-                                         ORDER BY id DESC 
-                                         LIMIT 1");
+    <?php
+    $escaped_name = mysqli_real_escape_string($conn, $patient_db_id);
+    
+    // Explicitly select only accepted/confirmed appointments to display the active pass
+    $latest_pass = $conn->query("SELECT * FROM appointments 
+                                 WHERE patient_id='$escaped_name' 
+                                 AND status ='Accepted'
+                                 ORDER BY id DESC 
+                                 LIMIT 1");
 
-                if ($latest_pass && $pass_row = $latest_pass->fetch_assoc()) {
-                ?>
-                    <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 p-3 rounded-xl text-center text-xs font-bold uppercase tracking-wider flex items-center justify-center space-x-2">
-                        <i class="fa-solid fa-circle-check text-emerald-600"></i> <span>Authorized by Doctor</span>
-                    </div>
-                    <div class="flex justify-center p-4 bg-slate-50 border border-dashed border-slate-300 rounded-2xl shadow-inner">
-                        <div id="activeQrTarget"></div>
-                        <script>
-                            document.getElementById("activeQrTarget").innerHTML = "";
-                            new QRCode(document.getElementById("activeQrTarget"), {
-                                text: "<?php echo $pass_row['qr_token']; ?>",
-                                width: 135,
-                                height: 135,
-                                colorDark: "#0f172a",
-                                colorLight: "#f8fafc"
-                            });
-                        </script>
-                    </div>
-                    <div class="text-center bg-slate-50 rounded-xl p-3 border">
-                        <span class="text-xs text-slate-400 font-bold uppercase tracking-widest block mb-0.5">Verification OTP</span>
-                        <span class="text-3xl font-black text-slate-800 tracking-widest font-mono"><?php echo $pass_row['otp_code']; ?></span>
-                    </div>
-                <?php } else { ?>
-                    <div class="text-center py-12 px-4 border-2 border-dashed border-slate-200 rounded-2xl bg-slate-50 space-y-3">
-                        <div class="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto text-amber-500">
-                            <i class="fa-solid fa-spinner animate-spin"></i>
-                        </div>
-                        <p class="font-bold text-slate-800 text-sm">No Active Approved Passes</p>
-                        <p class="text-[11px] text-slate-400 font-medium">Your passes will appear here automatically as soon as the administrator or doctor confirms your scheduled window.</p>
-                    </div>
-                <?php } ?>
+    if ($latest_pass && $pass_row = $latest_pass->fetch_assoc()) {
+    ?>
+        <div class="bg-emerald-50 border border-emerald-200 text-emerald-800 p-3 rounded-xl text-center text-xs font-bold uppercase tracking-wider flex items-center justify-center space-x-2">
+            <i class="fa-solid fa-circle-check text-emerald-600"></i> <span>Authorized by Doctor</span>
+        </div>
+        <div class="flex justify-center p-4 bg-slate-50 border border-dashed border-slate-300 rounded-2xl shadow-inner">
+            <div id="activeQrTarget"></div>
+            <script>
+                document.getElementById("activeQrTarget").innerHTML = "";
+                new QRCode(document.getElementById("activeQrTarget"), {
+                    text: "<?php echo $pass_row['qr_token']; ?>",
+                    width: 135,
+                    height: 135,
+                    colorDark: "#0f172a",
+                    colorLight: "#f8fafc"
+                });
+            </script>
+        </div>
+        <div class="text-center bg-slate-50 rounded-xl p-3 border">
+            <span class="text-xs text-slate-400 font-bold uppercase tracking-widest block mb-0.5">Verification OTP</span>
+            <span class="text-3xl font-black text-slate-800 tracking-widest font-mono"><?php echo $pass_row['otp_code']; ?></span>
+        </div>
+    <?php } else { ?>
+        <div class="text-center py-12 px-4 border-2 border-dashed border-slate-200 rounded-2xl bg-slate-50 space-y-3">
+            <div class="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center mx-auto text-amber-500">
+                <i class="fa-solid fa-spinner animate-spin"></i>
             </div>
+            <p class="font-bold text-slate-800 text-sm">No Active Approved Passes</p>
+            <p class="text-[11px] text-slate-400 font-medium">Your passes will appear here automatically as soon as the administrator or doctor confirms your scheduled window.</p>
+        </div>
+    <?php } ?>
+</div>
         </div>
 
         <div id="bookingHistoryModal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-md hidden items-center justify-center p-4 z-50 transition-all duration-350">
